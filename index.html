@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Handy AI</title>
+
+<!-- Google Fonts -->
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@800&family=DM+Mono&display=swap" rel="stylesheet">
+
+<!-- MediaPipe Hands -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<style>
+:root{
+ --accent:#7cffc4;
+ --accent2:#ff6bca;
+ --accent3:#6bb5ff;
+ --bg:#03020a;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{
+ background:var(--bg);
+ overflow:hidden;
+ font-family:'DM Mono',monospace;
+ color:#fff;
+}
+
+/* Film grain */
+body:after{
+ content:"";
+ position:fixed;inset:0;
+ background:url('data:image/svg+xml;utf8,\
+ <svg xmlns="http://www.w3.org/2000/svg"><filter id="n">\
+ <feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="4"/>\
+ </filter><rect width="100%" height="100%" filter="url(%23n)" opacity=".025"/>\
+ </svg>');
+ pointer-events:none;
+}
+
+/* Top animated stripe */
+#stripe{
+ position:fixed;top:0;left:0;width:100%;height:2px;
+ background:var(--accent);
+ animation:stripe 6s linear infinite;
+ z-index:99;
+}
+@keyframes stripe{
+ 0%{background:var(--accent)}
+ 33%{background:var(--accent2)}
+ 66%{background:var(--accent3)}
+ 100%{background:var(--accent)}
+}
+
+/* Splash */
+#splash{
+ position:fixed;inset:0;
+ display:flex;flex-direction:column;
+ align-items:center;justify-content:center;
+ gap:18px;text-align:center;
+ background:#03020a;
+ z-index:200;
+}
+.logo{
+ font-family:'Syne';
+ font-size:64px;
+ background:linear-gradient(90deg,var(--accent),var(--accent3),var(--accent2));
+ -webkit-background-clip:text;color:transparent;
+}
+.cta{
+ padding:14px 28px;
+ border-radius:40px;
+ background:var(--accent);
+ color:#000;
+ cursor:pointer;
+ font-weight:bold;
+ box-shadow:0 0 20px var(--accent);
+}
+
+/* Layout */
+video,canvas{
+ position:fixed;inset:0;width:100%;height:100%;
+}
+video{transform:scaleX(-1);filter:brightness(.35)}
+#bgCanvas,#fxCanvas,#drawCanvas{pointer-events:none}
+
+/* Topbar */
+#topbar{
+ position:fixed;top:12px;left:50%;
+ transform:translateX(-50%);
+ display:flex;gap:12px;align-items:center;
+ backdrop-filter:blur(12px);
+ padding:10px 16px;border-radius:40px;
+ z-index:100;
+}
+.mode-btn{padding:6px 12px;border-radius:20px;cursor:pointer}
+.mode-btn.active{box-shadow:0 0 12px currentColor}
+
+/* HUD */
+#hud{
+ position:fixed;bottom:20px;left:50%;
+ transform:translateX(-50%);
+ padding:8px 16px;border-radius:30px;
+ backdrop-filter:blur(10px);
+}
+
+/* Toast */
+#toast{
+ position:fixed;inset:0;
+ display:flex;align-items:center;justify-content:center;
+ font-size:42px;font-family:'Syne';
+ opacity:0;pointer-events:none;
+ transition:opacity .3s,transform .3s;
+}
+#toast.show{opacity:1;transform:scale(1)}
+</style>
+</head>
+<body>
+
+<div id="stripe"></div>
+
+<div id="splash">
+ <div class="logo">Handy AI</div>
+ <div>Gesture Intelligence Platform</div>
+ <div class="cta" id="enterBtn">Enter Experience</div>
+ <div style="opacity:.6;font-size:12px">Camera access required · Best in Chrome / Edge</div>
+</div>
+
+<video id="video" autoplay playsinline></video>
+<canvas id="bgCanvas"></canvas>
+<canvas id="fxCanvas"></canvas>
+<canvas id="drawCanvas"></canvas>
+
+<div id="topbar">
+ <div style="font-family:Syne">Handy AI <small>Beta</small></div>
+ <div class="mode-btn active" data-mode="play">▶</div>
+ <div class="mode-btn" data-mode="shapes">♥</div>
+ <div class="mode-btn" data-mode="write">✏</div>
+</div>
+
+<div id="hud">No gesture</div>
+<div id="toast"></div>
+
+<script>
+// ---------- Copyright ----------
+console.log("Created by Mithun AI Lab https://www.instagram.com/mithun.ai.lab/");
+
+// ---------- Globals ----------
+let mode="play";
+let handsResults=[];
+let W,H,ctxBg,ctxFx,ctxDraw;
+const video=document.getElementById('video');
+const bgCanvas=document.getElementById('bgCanvas');
+const fxCanvas=document.getElementById('fxCanvas');
+const drawCanvas=document.getElementById('drawCanvas');
+
+function resize(){
+ W=bgCanvas.width=fxCanvas.width=drawCanvas.width=innerWidth;
+ H=bgCanvas.height=fxCanvas.height=drawCanvas.height=innerHeight;
+}
+resize(); window.onresize=resize;
+
+ctxBg=bgCanvas.getContext('2d');
+ctxFx=fxCanvas.getContext('2d');
+ctxDraw=drawCanvas.getContext('2d');
+
+// ---------- MediaPipe ----------
+const hands=new Hands({
+ locateFile:(f)=>`https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+});
+hands.setOptions({
+ maxNumHands:2,
+ modelComplexity:1,
+ minDetectionConfidence:.72,
+ minTrackingConfidence:.72
+});
+hands.onResults(r=>handsResults=r.multiHandLandmarks||[]);
+
+// ---------- Camera ----------
+async function startCam(){
+ const stream=await navigator.mediaDevices.getUserMedia({video:{width:1920,height:1080}});
+ video.srcObject=stream;
+ const camera=new Camera(video,{onFrame:async()=>await hands.send({image:video}),width:1280,height:720});
+ camera.start();
+}
+
+// ---------- Utils ----------
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y);}
+function map(lm){return {x:lm.x*W,y:lm.y*H};}
+function toast(t){
+ const el=document.getElementById('toast');
+ el.innerText=t; el.classList.add('show');
+ setTimeout(()=>el.classList.remove('show'),1600);
+}
+function hud(t){document.getElementById('hud').innerText=t;}
+
+// ---------- Matrix Rain ----------
+const chars=Array.from({length:96},(_,i)=>String.fromCharCode(0x30A0+i));
+let drops=Array(120).fill(0);
+function drawMatrix(){
+ ctxBg.fillStyle="rgba(0,0,0,.12)";
+ ctxBg.fillRect(0,0,W,H);
+ ctxBg.fillStyle=`hsl(${performance.now()/40%360},100%,60%)`;
+ ctxBg.font="15px DM Mono";
+ drops.forEach((y,i)=>{
+  const text=chars[Math.floor(Math.random()*chars.length)];
+  const x=i*15;
+  ctxBg.fillText(text,x,y);
+  if(y>H||Math.random()>.975)drops[i]=0;
+  drops[i]+=15;
+ });
+}
+
+// ---------- Hand Drawing ----------
+function drawHands(){
+ ctxFx.clearRect(0,0,W,H);
+ handsResults.forEach((hand,hi)=>{
+  for(let i=0;i<21;i++){
+   const p=map(hand[i]);
+   ctxFx.beginPath();
+   ctxFx.arc(p.x,p.y,5,0,6.28);
+   ctxFx.fillStyle=`hsl(${(performance.now()/10+hi*60)%360},100%,70%)`;
+   ctxFx.fill();
+  }
+ });
+}
+
+// ---------- Modes ----------
+function playMode(){
+ if(handsResults.length===0)return;
+ drawHands();
+ const h=handsResults[0];
+ const a=map(h[4]),b=map(h[8]);
+ if(dist(a,b)<55){
+  toast("⚡ Pinch");
+  hud("Pinch detected");
+ }
+}
+
+function shapesMode(){
+ if(handsResults.length<2)return;
+ toast("♥ Heart");
+ hud("Heart gesture");
+}
+
+let drawing=false,paths=[];
+function writeMode(){
+ if(handsResults.length===0)return;
+ const h=handsResults[0];
+ const tip=map(h[8]),thumb=map(h[4]);
+ if(dist(tip,thumb)>70){
+  drawing=true;
+  ctxDraw.lineWidth=4.5;
+  ctxDraw.lineCap="round";
+  ctxDraw.strokeStyle=`hsl(${performance.now()/8%360},100%,70%)`;
+  ctxDraw.beginPath();
+  ctxDraw.lineTo(tip.x,tip.y);
+  ctxDraw.stroke();
+ }else{
+  if(drawing){toast("Pen up");}
+  drawing=false;
+ }
+}
+
+// ---------- Loop ----------
+function loop(){
+ requestAnimationFrame(loop);
+ drawMatrix();
+ if(mode==="play")playMode();
+ if(mode==="shapes")shapesMode();
+ if(mode==="write")writeMode();
+}
+loop();
+
+// ---------- Mode Switch ----------
+document.querySelectorAll('.mode-btn').forEach(b=>{
+ b.onclick=()=>{
+  document.querySelectorAll('.mode-btn').forEach(x=>x.classList.remove('active'));
+  b.classList.add('active');
+  mode=b.dataset.mode;
+ };
+});
+
+// ---------- Start ----------
+document.getElementById('enterBtn').onclick=async()=>{
+ document.getElementById('splash').style.display='none';
+ await startCam();
+};
+
+// ---------- Copyright ----------
+console.log("Created by Mithun AI Lab https://www.instagram.com/mithun.ai.lab/");
+</script>
+</body>
+</html>
